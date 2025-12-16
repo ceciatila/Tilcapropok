@@ -1,0 +1,1124 @@
+// ============================================================
+// ENVIAR EMAILS - VERSIÓN MEJORADA
+// ============================================================
+
+/**
+ * Envía emails al cliente y a la inmobiliaria
+ * @param {Object} datos - Datos del formulario
+ * @param {Object} archivoPDF - Archivo PDF generado
+ */
+function enviarEmails(datos, archivoPDF) {
+  console.log('\n📧 ENVIANDO EMAILS...');
+  
+  // VALIDACIÓN CRÍTICA: Verificar que datos existe
+  if (!datos || typeof datos !== 'object') {
+    console.error('❌ ERROR: El parámetro "datos" está vacío, undefined o no es un objeto');
+    console.error('Datos recibidos:', datos);
+    throw new Error('No se puede enviar email: datos del formulario no válidos');
+  }
+  
+  // Log para debug - ver qué contiene datos
+  console.log('📋 Datos recibidos en enviarEmails:', Object.keys(datos));
+  
+  // Extraer datos con validación
+  const emailCliente = datos['Dirección de correo electrónico'] || '';
+  const nombreCliente = datos['Nombre Completo (como figura en el DNI)'] || 'Cliente';
+  const inmueble = datos['Calle y numero del Inmueble a Reservar'] || 'Inmueble';
+  const tipoGarantia = datos['Que tipo de garantía utilizarías?'] || 'Seguro de Caución';
+  
+  console.log(`  📧 Email del cliente: "${emailCliente}"`);
+  console.log(`  👤 Nombre del cliente: "${nombreCliente}"`);
+  console.log(`  🏠 Inmueble: "${inmueble}"`);
+  
+  // Validar que tenemos email del cliente
+  if (!emailCliente || emailCliente.toString().trim() === '') {
+    throw new Error('No se puede enviar email: email del cliente está vacío');
+  }
+  
+  // Verificar formato de email
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailCliente)) {
+    throw new Error(`Email del cliente tiene formato inválido: "${emailCliente}"`);
+  }
+  
+  // Verificar que tenemos el PDF
+  if (!archivoPDF) {
+    throw new Error('No se puede enviar email: el archivo PDF no fue generado');
+  }
+  
+  // Preparar mensaje según tipo de garantía
+  const mensaje = CONFIG_TILCA.mensajes[tipoGarantia] || CONFIG_TILCA.mensajes['Seguro de Caución'];
+  const asunto = `Reserva de Inmueble - ${inmueble}`;
+  
+  try {
+    // Verificar cuota de emails
+    const cuotaDisponible = MailApp.getRemainingDailyQuota();
+    console.log(`  📊 Cuota de emails disponible: ${cuotaDisponible}`);
+    
+    if (cuotaDisponible < 2) {
+      throw new Error(`Cuota de emails insuficiente. Disponible: ${cuotaDisponible}`);
+    }
+    
+    // Obtener blob del PDF para adjuntar
+    const pdfBlob = archivoPDF.getBlob();
+    
+    // 1. Email al cliente
+    console.log(`  📤 Enviando email al cliente: ${emailCliente}`);
+    try {
+      MailApp.sendEmail({
+        to: emailCliente,
+        subject: asunto,
+        body: mensaje,
+        attachments: [pdfBlob.setName(archivoPDF.getName())],
+        name: CONFIG_TILCA.emails.nombreEmpresa
+      });
+      console.log(`  ✅ Email enviado EXITOSAMENTE al cliente: ${emailCliente}`);
+    } catch (e) {
+      console.error('  ❌ Error enviando email al cliente:', e);
+      throw new Error(`Error enviando email al cliente: ${e.message || e.toString()}`);
+    }
+    
+    console.log(`  Esperando ${CONFIG_TILCA.tiemposEspera.entreEmails}ms entre emails...`);
+    Utilities.sleep(CONFIG_TILCA.tiemposEspera.entreEmails);
+    
+    // 2. Email a inmobiliaria
+    const mensajeInmobiliaria = `Nueva reserva recibida:
+
+Cliente: ${nombreCliente}
+DNI: ${datos['Numero de DNI '] || 'No especificado'}
+Email: ${emailCliente}
+Teléfono: ${datos['Numero de teléfono'] || 'No especificado'}
+Inmueble: ${inmueble}
+Localidad: ${datos['localidad'] || 'No especificado'}
+Tipo de garantía: ${tipoGarantia}
+Valor alquiler: ${datos['Valor del alquiler'] || 'No especificado'}
+
+Se adjunta el documento PDF generado.
+
+---
+Sistema Automatización Tilca`;
+    
+    console.log(`  📤 Enviando email a inmobiliaria: ${CONFIG_TILCA.emails.inmobiliaria}`);
+    try {
+      MailApp.sendEmail({
+        to: CONFIG_TILCA.emails.inmobiliaria,
+        subject: `[NUEVA RESERVA] ${asunto}`,
+        body: mensajeInmobiliaria,
+        attachments: [pdfBlob.setName(archivoPDF.getName())],
+        name: 'Sistema Automatización Tilca'
+      });
+      console.log(`  ✅ Email enviado EXITOSAMENTE a inmobiliaria`);
+    } catch (e) {
+      console.error('  ❌ Error enviando email a inmobiliaria:', e);
+      throw new Error(`Error enviando email a inmobiliaria: ${e.message || e.toString()}`);
+    }
+    
+    console.log('\n📧 RESUMEN DE ENVÍO DE EMAILS:');
+    console.log(`     Cliente: ${emailCliente} ✅`);
+    console.log(`     Inmobiliaria: ${CONFIG_TILCA.emails.inmobiliaria} ✅`);
+    console.log(`     Asunto: ${asunto}`);
+    console.log(`     PDF adjunto: ${archivoPDF.getName()}`);
+    
+  } catch (error) {
+    console.error(`  ❌ Error enviando emails: ${error}`);
+    throw new Error(`Error enviando emails: ${error.message || error.toString()}`);
+  }
+}
+
+// ============================================================
+// CONTROL DE DUPLICADOS - VERSIÓN MEJORADA
+// ============================================================
+
+/**
+ * Verifica si el envío actual es un duplicado
+ * @param {Object} datos - Datos del formulario
+ * @returns {boolean} true si es duplicado, false si no lo es
+ */
+function esDuplicado(datos) {
+  console.log('\n🔍 VERIFICANDO DUPLICADOS...');
+  
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG_TILCA.spreadsheetId);
+    let sheet;
+    
+    try {
+      sheet = ss.getSheetByName('Control_Enviados');
+      if (!sheet) {
+        throw new Error('Hoja no existe');
+      }
+    } catch (e) {
+      console.log('  📝 Creando hoja Control_Enviados...');
+      sheet = ss.insertSheet('Control_Enviados');
+      sheet.getRange('A1:E1').setValues([['Fecha', 'Email', 'DNI', 'Inmueble', 'Timestamp']]);
+      sheet.setFrozenRows(1);
+      console.log('  ✅ Hoja Control_Enviados creada');
+      return false;
+    }
+    
+    const data = sheet.getDataRange().getValues();
+    if (data.length <= 1) {
+      console.log('  No hay registros previos');
+      return false;
+    }
+    
+    const email = datos['Dirección de correo electrónico'];
+    const dni = datos['Numero de DNI '];
+    const inmueble = datos['Calle y numero del Inmueble a Reservar'];
+    
+    if (!email || !dni || !inmueble) {
+      console.log('  ⚠️ Faltan datos para verificar duplicados');
+      return false;
+    }
+    
+    // Buscar coincidencias en las últimas 24 horas
+    const ahora = new Date();
+    const limite24Horas = new Date(ahora.getTime() - 24 * 60 * 60 * 1000);
+    
+    for (let i = data.length - 1; i > 0; i--) {
+      const fecha = data[i][0]; // Columna A (Fecha)
+      
+      if (!(fecha instanceof Date) || isNaN(fecha.getTime())) {
+        continue;
+      }
+      
+      // Solo revisar entradas de las últimas 24 horas
+      if (fecha < limite24Horas) {
+        continue;
+      }
+      
+      const emailRegistrado = data[i][1]; // Columna B
+      const dniRegistrado = data[i][2];   // Columna C
+      const inmuebleRegistrado = data[i][3]; // Columna D
+      
+      if (email === emailRegistrado) {
+        if (dni === dniRegistrado && inmueble === inmuebleRegistrado) {
+          console.log(`  ⚠️ Duplicado encontrado - Misma entrada en la fila ${i + 1}`);
+          console.log(`  Fecha anterior: ${fecha.toLocaleString('es-AR')}`);
+          return true;
+        }
+      }
+    }
+    
+    console.log('  ✅ No se encontraron duplicados');
+    return false;
+    
+  } catch (error) {
+    console.warn('  ⚠️ No se pudo verificar duplicados:', error);
+    return false;
+  }
+}
+
+/**
+ * Registra el envío en la hoja de control
+ * @param {Object} datos - Datos del formulario
+ */
+function registrarEnvio(datos) {
+  console.log('\n📝 REGISTRANDO ENVÍO...');
+  
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG_TILCA.spreadsheetId);
+    let sheet;
+    
+    try {
+      sheet = ss.getSheetByName('Control_Enviados');
+      if (!sheet) {
+        throw new Error('Hoja no existe');
+      }
+    } catch (e) {
+      sheet = ss.insertSheet('Control_Enviados');
+      sheet.getRange('A1:E1').setValues([['Fecha', 'Email', 'DNI', 'Inmueble', 'Timestamp']]);
+      sheet.setFrozenRows(1);
+    }
+    
+    sheet.appendRow([
+      new Date(),
+      datos['Dirección de correo electrónico'] || '',
+      datos['Numero de DNI '] || '',
+      datos['Calle y numero del Inmueble a Reservar'] || '',
+      new Date().toISOString()
+    ]);
+    
+    console.log('  ✅ Envío registrado correctamente');
+    
+  } catch (error) {
+    console.warn('  ⚠️ No se pudo registrar envío:', error);
+    // No lanzamos error, solo advertencia para no interrumpir el flujo principal
+  }
+}
+
+// ============================================================
+// NOTIFICACIÓN DE ERRORES - VERSIÓN MEJORADA
+// ============================================================
+
+/**
+ * Notifica errores por email
+ * @param {Error} error - Error ocurrido
+ * @param {Object} datos - Datos del formulario (opcional)
+ */
+function notificarError(error, datos) {
+  console.error('\n❌ NOTIFICANDO ERROR...');
+  
+  try {
+    let detallesCliente = 'No disponible';
+    
+    if (datos) {
+      detallesCliente = `
+Email: ${datos['Dirección de correo electrónico'] || 'No disponible'}
+Nombre: ${datos['Nombre Completo (como figura en el DNI)'] || 'No disponible'}
+DNI: ${datos['Numero de DNI '] || 'No disponible'}
+Inmueble: ${datos['Calle y numero del Inmueble a Reservar'] || 'No disponible'}`;
+    }
+    
+    const mensaje = `⚠️ ERROR EN SISTEMA TILCA ⚠️
+
+Fecha: ${new Date().toLocaleString('es-AR')}
+Error: ${error.message || error.toString()}
+
+Detalles del cliente:
+${detallesCliente}
+
+Stack trace:
+${error.stack || 'No disponible'}
+
+Revisa el sistema urgentemente.
+
+---
+Sistema Automatización Tilca`;
+    
+    // Verificar cuota de emails
+    const cuotaDisponible = MailApp.getRemainingDailyQuota();
+    console.log(`  📊 Cuota de emails disponible: ${cuotaDisponible}`);
+    
+    if (cuotaDisponible < 1) {
+      console.error('  ❌ No hay cuota suficiente para enviar notificación de error');
+      return;
+    }
+    
+    MailApp.sendEmail({
+      to: CONFIG_TILCA.emails.inmobiliaria,
+      subject: '[URGENTE] Error en Sistema Tilca',
+      body: mensaje,
+      name: 'Sistema Automatización Tilca - Alerta'
+    });
+    
+    console.log('  ✅ Notificación de error enviada');
+    
+  } catch (e) {
+    console.error('  ❌ No se pudo enviar notificación de error:', e);
+  }
+}
+
+// ============================================================
+// VERIFICAR ÚLTIMAS ENTRADAS DEL SPREADSHEET - VERSIÓN MEJORADA
+// ============================================================
+
+/**
+ * Verifica y muestra las últimas entradas del spreadsheet
+ * @returns {number} Número total de filas
+ */
+function verificarUltimasEntradas() {
+  console.log('🔍 VERIFICANDO ÚLTIMAS ENTRADAS DEL SPREADSHEET\n');
+  
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG_TILCA.spreadsheetId);
+    const sheet = ss.getSheetByName(CONFIG_TILCA.sheetName);
+    
+    if (!sheet) {
+      throw new Error(`No se encontró la hoja: ${CONFIG_TILCA.sheetName}`);
+    }
+    
+    // Forzar actualización del spreadsheet
+    SpreadsheetApp.flush();
+    
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0];
+    
+    console.log(`📊 Total filas actuales: ${data.length}`);
+    console.log(`📅 Fecha actual: ${new Date().toLocaleString('es-AR')}`);
+    
+    // Mapeo de índices de columnas importantes
+    const colIndex = {
+      timestamp: -1,
+      email: -1,
+      nombre: -1,
+      inmueble: -1
+    };
+    
+    // Encontrar índices de columnas importantes
+    headers.forEach((header, index) => {
+      const headerStr = header.toString().toLowerCase();
+      if (headerStr.includes('marca') && headerStr.includes('temporal')) colIndex.timestamp = index;
+      else if (headerStr.includes('correo') || headerStr.includes('email')) colIndex.email = index;
+      else if (headerStr.includes('nombre')) colIndex.nombre = index;
+      else if (headerStr.includes('inmueble') || headerStr.includes('calle')) colIndex.inmueble = index;
+    });
+    
+    // Mostrar las últimas 5 filas con detalles
+    console.log('\n📋 ÚLTIMAS 5 ENTRADAS:');
+    let entradaEncontrada = false;
+    
+    for (let i = Math.max(1, data.length - 5); i < data.length; i++) {
+      const fila = data[i];
+      
+      // Obtener datos de manera segura
+      const email = colIndex.email >= 0 ? fila[colIndex.email] : fila[1];
+      const nombre = colIndex.nombre >= 0 ? fila[colIndex.nombre] : fila[5];
+      const fecha = colIndex.timestamp >= 0 ? fila[colIndex.timestamp] : fila[0];
+      const inmueble = colIndex.inmueble >= 0 ? fila[colIndex.inmueble] : fila[2];
+      
+      // Si no hay email, esta fila no es válida
+      if (!email || email.toString().trim() === '') {
+        continue;
+      }
+      
+      entradaEncontrada = true;
+      
+      console.log(`\n   Fila ${i + 1}:`);
+      console.log(`     Fecha: ${fecha instanceof Date ? fecha.toLocaleString('es-AR') : fecha}`);
+      console.log(`     Email: ${email}`);
+      console.log(`     Nombre: ${nombre || 'No especificado'}`);
+      console.log(`     Inmueble: ${inmueble || 'No especificado'}`);
+    }
+    
+    if (!entradaEncontrada) {
+      console.log('   No se encontraron entradas con email válido en las últimas 5 filas');
+    }
+    
+    return data.length;
+    
+  } catch (error) {
+    console.error('❌ Error verificando entradas:', error);
+    return 0;
+  }
+}
+
+// ============================================================
+// PRUEBA DEL SISTEMA
+// ============================================================
+
+/**
+ * Ejecuta una prueba completa del sistema
+ */
+function probarSistema() {
+  console.log('🧪 PRUEBA DEL SISTEMA\n');
+  console.log('='.repeat(50));
+  
+  try {
+    // Primero verificamos las últimas entradas
+    const numFilas = verificarUltimasEntradas();
+    
+    if (numFilas < 2) {
+      console.error('❌ No hay datos suficientes para probar el sistema');
+      return;
+    }
+    
+    console.log('\n⏳ EJECUTANDO PROCESAMIENTO DE RESERVA...\n');
+    
+    // Procesamos la última reserva
+    procesarReservaVivienda();
+    
+    console.log('\n✅ PRUEBA COMPLETADA EXITOSAMENTE');
+    console.log('📧 Revisa los emails enviados');
+    console.log('📁 Revisa el PDF generado en Google Drive');
+    
+  } catch (error) {
+    console.error('\n❌ ERROR EN PRUEBA:', error);
+    console.log('\n⚠️ Verifica la configuración y vuelve a intentar.');
+  }
+}
+
+// ============================================================
+// FUNCIÓN PARA TRIGGER AUTOMÁTICO (si está configurado)
+// ============================================================
+
+/**
+ * Maneja el evento de envío de formulario
+ * @param {Object} e - Evento de envío de formulario
+ */
+function onFormSubmit(e) {
+  // Esta función se ejecuta automáticamente cuando se envía el formulario
+  console.log('📝 Formulario enviado - procesando automáticamente...');
+  
+  try {
+    // Esperar un breve tiempo para asegurar que los datos estén disponibles
+    Utilities.sleep(2000);
+    
+    // Usar la función principal
+    procesarReservaVivienda();
+    
+  } catch (error) {
+    console.error('❌ Error en procesamiento automático:', error);
+    notificarError(error, null);
+  }
+}
+
+// ============================================================
+// FUNCIÓN PARA CONFIGURAR TRIGGER
+// ============================================================
+
+/**
+ * Configura el trigger automático para el formulario
+ */
+function configurarTriggerAutomatico() {
+  console.log('⚙️ CONFIGURANDO TRIGGER AUTOMÁTICO...');
+  
+  try {
+    // Eliminar triggers existentes para evitar duplicados
+    const triggers = ScriptApp.getProjectTriggers();
+    
+    for (const trigger of triggers) {
+      if (trigger.getHandlerFunction() === 'onFormSubmit') {
+        ScriptApp.deleteTrigger(trigger);
+        console.log('  Trigger existente eliminado');
+      }
+    }
+    
+    // Crear nuevo trigger
+    const form = FormApp.openByUrl('ENLACE_DEL_FORMULARIO'); // Reemplazar con el enlace real
+    ScriptApp.newTrigger('onFormSubmit')
+      .forForm(form)
+      .onFormSubmit()
+      .create();
+      
+    console.log('  ✅ Trigger configurado correctamente');
+    
+  } catch (error) {
+    console.error('  ❌ Error configurando trigger:', error);
+  }
+}
+
+// ============================================================
+// FUNCIÓN PARA EJECUTAR MANUALMENTE
+// ============================================================
+
+/**
+ * Ejecuta el procesamiento de reserva manualmente
+ */
+function ejecutar() {
+  procesarReservaVivienda();
+}
+
+// ============================================================
+// AYUDA
+// ============================================================
+
+/**
+ * Muestra información de ayuda sobre el sistema
+ */
+function ayuda() {
+  console.log(`
+╔══════════════════════════════════════════════╗
+║        SISTEMA TILCA - RESERVA VIVIENDA       ║
+╚══════════════════════════════════════════════╝
+
+🚀 FUNCIÓN PRINCIPAL:
+   ejecutar()              → Procesa la última reserva
+
+🧪 PRUEBAS:
+   probarSistema()         → Ejecuta una prueba completa
+   verificarUltimasEntradas() → Muestra las últimas entradas
+
+⚙️ CONFIGURACIÓN:
+   configurarTriggerAutomatico() → Configura el trigger automático
+   
+💰 VALORES CONFIGURADOS:
+   Cotización USD: ${CONFIG_TILCA.finanzas.cotizacionUSD}
+   Tasa sellado: ${CONFIG_TILCA.finanzas.tasaSellado * 100}%
+   Tasa honorarios: ${CONFIG_TILCA.finanzas.tasaHonorarios * 100}%
+   Email de notificación: ${CONFIG_TILCA.emails.inmobiliaria}
+
+═══════════════════════════════════════════════
+`);
+}
+
+// ============================================================
+// SISTEMA DE AUTOMATIZACIÓN TILCA - SOLO RESERVA VIVIENDA
+// ============================================================
+
+// CONFIGURACIÓN CENTRALIZADA
+const CONFIG_TILCA = {
+  // Template de Vivienda
+  templateViviendaId: '1EhCmKRdJpY2Qdco_6qAsddt4dA4swZ85meVoRVhcxDo',
+  
+  // Spreadsheet y hoja donde están las respuestas
+  spreadsheetId: '1jVloqYh6GA9SDQREZ2JVMzOlEnKDiTUI-2qWNgC0VuI',
+  sheetName: 'resp_formulario_NUEVOS_ALQUILERES_vivienda',
+  
+  // Carpeta para guardar PDFs
+  carpetaPdfsId: null, // Configúralo con el ID de una carpeta específica para PDFs
+  
+  // Configuración de emails
+  emails: {
+    inmobiliaria: 'tilcapropiedades@gmail.com',
+    nombreEmpresa: 'Tilca Propiedades'
+  },
+  
+  // Configuración financiera
+  finanzas: {
+    tasaSellado: 0.012, // 1.2%
+    tasaHonorarios: 0.04, // 4%
+    certificadosGarantiaPropietaria: 50000,
+    cotizacionUSD: 1000,
+    cotizacionUSDBlue: 1000  // Nueva cotización más alta
+  },
+  
+  // Mensajes para emails
+  mensajes: {
+    'Garantía Propietaria': 'Muchas gracias por tu respuesta! En breve nos contactaremos con vos!\n\nTe agradeceríamos que nos respondas este correo con el comprobante de pago de la reserva, para poder darle curso a tu contrato y pedir los informes correspondientes.\n\nMuchas Gracias!\nTilca Propiedades',
+    'Garantia Propietaria': 'Muchas gracias por tu respuesta! En breve nos contactaremos con vos!\n\nTe agradeceríamos que nos respondas este correo con el comprobante de pago de la reserva, para poder darle curso a tu contrato y pedir los informes correspondientes.\n\nMuchas Gracias!\nTilca Propiedades',
+    'Seguro de Caución': 'Muchas gracias por tu respuesta! En breve nos contactaremos con vos!\n\nTe agradeceríamos que nos respondas este correo con el comprobante de pago de la reserva, para poder darle curso a tu contrato.\n\nQuedamos a la espera que nos contacte el seguro de caución.\n\nMuchas Gracias!\nTilca Propiedades'
+  },
+  
+  // Tiempo de espera (ms) para operaciones asíncronas
+  tiemposEspera: {
+    trasCopiaDocumento: 2000,
+    trasGuardarDocumento: 3000,
+    entreEmails: 3000
+  }
+};
+
+// ============================================================
+// FUNCIÓN PRINCIPAL - PROCESAR RESERVA DE VIVIENDA
+// ============================================================
+
+/**
+ * Función principal que procesa la reserva de vivienda
+ */
+function procesarReservaVivienda() {
+  const inicioProc = new Date();
+  let archivoPDF = null;
+  let datos = null;
+  
+  try {
+    console.log('========================================');
+    console.log('PROCESANDO RESERVA DE VIVIENDA');
+    console.log('Hora:', inicioProc.toLocaleString('es-AR'));
+    console.log('========================================');
+    
+    // PASO 1: Obtener datos del spreadsheet
+    console.log('🔍 PASO 1: Obteniendo datos...');
+    try {
+      datos = obtenerUltimoDatoSpreadsheet();
+      console.log('📋 RESULTADO PASO 1:');
+      console.log('  Tipo de datos:', typeof datos);
+      console.log('  Es null?', datos === null);
+      console.log('  Es undefined?', datos === undefined);
+      if (datos) {
+        console.log('  Claves disponibles:', Object.keys(datos));
+        console.log('  Email encontrado:', datos['Dirección de correo electrónico']);
+      }
+      
+      if (!datos) {
+        throw new Error('CRÍTICO: obtenerUltimoDatoSpreadsheet() retornó undefined/null');
+      }
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 1 (obtener datos):', error.toString());
+      throw error;
+    }
+    
+    // PASO 2: Validar datos
+    console.log('🔍 PASO 2: Validando datos...');
+    try {
+      validarDatos(datos);
+      console.log('  ✅ Datos validados');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 2 (validar datos):', error.toString());
+      throw error;
+    }
+    
+    // PASO 3: Verificar duplicados
+    console.log('🔍 PASO 3: Verificando duplicados...');
+    try {
+      if (esDuplicado(datos)) {
+        console.log('⚠️ Envío duplicado detectado - Omitiendo procesamiento');
+        return;
+      }
+      console.log('  ✅ No hay duplicados');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 3 (verificar duplicados):', error.toString());
+      // No lanzamos error aquí, solo advertencia
+      console.log('  ⚠️ Continuando sin verificación de duplicados');
+    }
+    
+    // PASO 4: Calcular montos
+    console.log('🔍 PASO 4: Calculando montos...');
+    let calculos;
+    try {
+      calculos = calcularMontos(datos);
+      console.log('  ✅ Cálculos completados');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 4 (calcular montos):', error.toString());
+      throw error;
+    }
+    
+    // PASO 5: Generar PDF
+    console.log('🔍 PASO 5: Generando PDF...');
+    try {
+      archivoPDF = generarPDF(datos, calculos);
+      console.log('  ✅ PDF generado');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 5 (generar PDF):', error.toString());
+      throw error;
+    }
+    
+    // PASO 6: Enviar emails - VERIFICACIÓN FINAL
+    console.log('🔍 PASO 6: Enviando emails...');
+    try {
+      console.log('  VERIFICACIÓN FINAL ANTES DE ENVIAR EMAILS:');
+      console.log('    Tipo de datos:', typeof datos);
+      console.log('    Es undefined?', datos === undefined);
+      console.log('    Es null?', datos === null);
+      if (datos) {
+        console.log('    Email:', datos['Dirección de correo electrónico']);
+      } else {
+        throw new Error('CRÍTICO: datos se volvió undefined antes de enviar emails');
+      }
+      
+      enviarEmails(datos, archivoPDF);
+      console.log('  ✅ Emails enviados');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 6 (enviar emails):', error.toString());
+      throw error;
+    }
+    
+    // PASO 7: Registrar envío
+    console.log('🔍 PASO 7: Registrando envío...');
+    try {
+      registrarEnvio(datos);
+      console.log('  ✅ Envío registrado');
+    } catch (error) {
+      console.error('❌ ERROR EN PASO 7 (registrar envío):', error.toString());
+      // No lanzamos error aquí, solo advertencia
+      console.log('  ⚠️ Continuando sin registro');
+    }
+    
+    const finProc = new Date();
+    const duracion = (finProc - inicioProc) / 1000;
+    
+    console.log('========================================');
+    console.log('✅ PROCESAMIENTO EXITOSO');
+    console.log(`Duración: ${duracion} segundos`);
+    console.log(`Cliente: ${datos.nombreCompleto || datos['Nombre Completo (como figura en el DNI)']}`);
+    console.log(`PDF: ${archivoPDF ? archivoPDF.getName() : 'No generado'}`);
+    console.log('========================================');
+    
+  } catch (error) {
+    console.error('❌ ERROR:', error.toString());
+    notificarError(error, datos);
+    throw error;
+  }
+}
+
+// ============================================================
+// OBTENER DATOS DEL SPREADSHEET
+// ============================================================
+
+/**
+ * Obtiene los datos del último registro del spreadsheet
+ * @returns {Object} Datos del último registro
+ */
+function obtenerUltimoDatoSpreadsheet() {
+  console.log('\n📊 OBTENIENDO DATOS DEL SPREADSHEET...');
+  
+  try {
+    console.log('  📋 Abriendo spreadsheet ID:', CONFIG_TILCA.spreadsheetId);
+    const ss = SpreadsheetApp.openById(CONFIG_TILCA.spreadsheetId);
+    
+    console.log('  📋 Buscando hoja:', CONFIG_TILCA.sheetName);
+    const sheet = ss.getSheetByName(CONFIG_TILCA.sheetName);
+    
+    if (!sheet) {
+      console.error('  ❌ Hoja no encontrada:', CONFIG_TILCA.sheetName);
+      console.log('  📋 Hojas disponibles:', ss.getSheets().map(s => s.getName()).join(', '));
+      throw new Error(`No se encontró la hoja: ${CONFIG_TILCA.sheetName}`);
+    }
+    
+    console.log('  ✅ Hoja encontrada:', sheet.getName());
+    
+    // Forzar actualización para asegurar los datos más recientes
+    SpreadsheetApp.flush();
+    
+    console.log('  📋 Obteniendo datos...');
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0];
+    
+    console.log(`  📋 Sheet: "${sheet.getName()}" - ${data.length} filas total`);
+    console.log('  📋 Headers encontrados:', headers.length, 'columnas');
+    console.log('  📋 Primeros 3 headers:', headers.slice(0, 3).join(', '));
+    
+    if (data.length < 2) {
+      throw new Error('No hay datos en el spreadsheet (solo headers)');
+    }
+    
+    // Buscar última fila con email
+    let ultimaFila = null;
+    let ultimaFilaIndex = -1;
+    
+    console.log('  🔍 Buscando última fila con email válido...');
+    
+    for (let i = data.length - 1; i >= 1; i--) {
+      const fila = data[i];
+      const email = fila[1]; // Columna B (asumiendo que email está en columna B)
+      
+      console.log(`    Fila ${i + 1}: email = "${email}" (tipo: ${typeof email})`);
+      
+      if (email && email.toString().trim()) {
+        ultimaFila = fila;
+        ultimaFilaIndex = i;
+        console.log(`  ✅ Última fila con datos válidos: ${i + 1}`);
+        console.log(`    Email encontrado: "${email}"`);
+        break;
+      }
+    }
+    
+    if (!ultimaFila) {
+      console.error('  ❌ No se encontró ninguna fila con email válido');
+      console.log('  📋 Revisando todas las filas...');
+      for (let i = 1; i < Math.min(data.length, 6); i++) {
+        console.log(`    Fila ${i + 1}:`, data[i].slice(0, 3));
+      }
+      throw new Error('No se encontró ninguna fila con email válido');
+    }
+    
+    // Convertir a objeto
+    console.log('  📋 Convirtiendo fila a objeto...');
+    const datos = {};
+    
+    headers.forEach((header, index) => {
+      const valor = ultimaFila[index];
+      // Almacenar todos los valores, incluso vacíos
+      datos[header.toString()] = valor !== undefined && valor !== null ? valor.toString() : '';
+    });
+    
+    // Guardar también la referencia a la fila para posible uso futuro
+    datos._filaIndex = ultimaFilaIndex + 1;
+    datos._timestamp = new Date();
+    
+    console.log('  📋 Datos extraídos:');
+    console.log('    Total propiedades:', Object.keys(datos).length);
+    console.log('    Email:', datos['Dirección de correo electrónico']);
+    console.log('    Nombre:', datos['Nombre Completo (como figura en el DNI)']);
+    
+    console.log('  ✅ RETORNANDO DATOS VÁLIDOS');
+    return datos;
+    
+  } catch (error) {
+    console.error('  ❌ Error en obtenerUltimoDatoSpreadsheet:', error.toString());
+    console.error('  Stack trace:', error.stack);
+    throw new Error(`Error obteniendo datos del spreadsheet: ${error.message || error.toString()}`);
+  }
+}
+
+// ============================================================
+// VALIDAR DATOS
+// ============================================================
+
+/**
+ * Valida los datos obtenidos del spreadsheet
+ * @param {Object} datos - Datos a validar
+ */
+function validarDatos(datos) {
+  console.log('\n🔍 VALIDANDO DATOS...');
+  
+  const camposRequeridos = [
+    { campo: 'Nombre Completo (como figura en el DNI)', nombre: 'Nombre completo' },
+    { campo: 'Numero de DNI ', nombre: 'DNI' },
+    { campo: 'Dirección de correo electrónico', nombre: 'Email' },
+    { campo: 'Calle y numero del Inmueble a Reservar', nombre: 'Inmueble' },
+    { campo: 'Valor del alquiler', nombre: 'Valor del alquiler' }
+  ];
+  
+  const errores = [];
+  
+  // Verificar campos requeridos
+  camposRequeridos.forEach(item => {
+    const valor = datos[item.campo];
+    if (!valor || valor.toString().trim() === '') {
+      errores.push(item.nombre);
+    }
+  });
+  
+  // Validar email si existe
+  const email = datos['Dirección de correo electrónico'];
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errores.push('Email con formato inválido');
+  }
+  
+  // Validar valor de alquiler
+  const valorAlquiler = datos['Valor del alquiler'];
+  if (valorAlquiler) {
+    const valor = parseFloat(valorAlquiler.replace(/[^\d.-]/g, ''));
+    if (isNaN(valor) || valor <= 0) {
+      errores.push('Valor de alquiler debe ser un número positivo');
+    }
+  }
+  
+  if (errores.length > 0) {
+    throw new Error(`Datos faltantes o inválidos: ${errores.join(', ')}`);
+  }
+  
+  console.log('✅ Datos validados correctamente');
+}
+
+// ============================================================
+// CALCULAR MONTOS
+// ============================================================
+
+/**
+ * Calcula los montos basados en los datos proporcionados
+ * @param {Object} datos - Datos del formulario
+ * @returns {Object} Cálculos realizados
+ */
+function calcularMontos(datos) {
+  console.log('\n💰 CALCULANDO MONTOS...');
+  
+  // Obtener valores y limpiarlos de manera segura
+  const valorAlquilerStr = datos['Valor del alquiler'] || '0';
+  let valorAlquiler = 0;
+  
+  try {
+    valorAlquiler = parseFloat(valorAlquilerStr.replace(/[^\d.-]/g, '')) || 0;
+  } catch (e) {
+    console.warn('Error al parsear valor de alquiler:', e);
+    valorAlquiler = 0;
+  }
+  
+  const montoReservaStr = datos['Monto de reserva (medio mes de alquiler) (alias:tilcaprop) \nEspecificar el monto en NUMEROS'] || '0';
+  let montoReserva = 0;
+  
+  try {
+    montoReserva = parseFloat(montoReservaStr.replace(/[^\d.-]/g, '')) || 0;
+  } catch (e) {
+    console.warn('Error al parsear monto de reserva:', e);
+    montoReserva = 0;
+  }
+  
+  if (valorAlquiler <= 0) {
+    throw new Error('Valor del alquiler inválido');
+  }
+  
+  // Cálculos
+  const mesAdelantado = valorAlquiler;
+  
+  // Usar cotización blue para depósito USD
+  let mesDepositoUSD = Math.round(valorAlquiler / CONFIG_TILCA.finanzas.cotizacionUSDBlue);
+  mesDepositoUSD = Math.round(mesDepositoUSD / 50) * 50;
+  if (mesDepositoUSD < 50) mesDepositoUSD = 50;
+  
+  console.log(`  Depósito en USD (redondeado): ${mesDepositoUSD}`);
+  
+  const montoTotal24Meses = valorAlquiler * 24;
+  const sellado = Math.round(montoTotal24Meses * CONFIG_TILCA.finanzas.tasaSellado);
+  const honorarios = Math.round(montoTotal24Meses * CONFIG_TILCA.finanzas.tasaHonorarios);
+  
+  // Certificados solo para Garantía Propietaria
+  let certificados = 0;
+  const tipoGarantia = datos['Que tipo de garantía utilizarías?'] || '';
+  if (tipoGarantia.includes('Garantia Propietaria') || tipoGarantia.includes('Garantía Propietaria')) {
+    certificados = CONFIG_TILCA.finanzas.certificadosGarantiaPropietaria;
+  }
+  
+  const subtotal = mesAdelantado + sellado + honorarios + certificados;
+  const total = subtotal - montoReserva;
+  
+  const resultado = {
+    valorAlquiler: valorAlquiler,
+    montoReserva: montoReserva,
+    mesDepositoUSD: mesDepositoUSD,
+    sellado: sellado,
+    honorarios: honorarios,
+    certificados: certificados,
+    subtotal: subtotal,
+    total: total,
+    
+    // Formateados
+    valorAlquilerFmt: formatearMoneda(valorAlquiler),
+    montoReservaFmt: formatearMoneda(montoReserva),
+    mesDepositoFmt: `U$S ${mesDepositoUSD.toLocaleString('es-AR')}`,
+    selladoFmt: formatearMoneda(sellado),
+    honorariosFmt: formatearMoneda(honorarios),
+    certificadosFmt: formatearMoneda(certificados),
+    subtotalFmt: formatearMoneda(subtotal),
+    totalFmt: `${formatearMoneda(total)} + U$S ${mesDepositoUSD.toLocaleString('es-AR')}`
+  };
+  
+  console.log(`  Total a pagar: ${resultado.totalFmt}`);
+  
+  return resultado;
+}
+
+/**
+ * Formatea un número como moneda argentina
+ * @param {number} numero - Número a formatear
+ * @returns {string} Número formateado como moneda
+ */
+function formatearMoneda(numero) {
+  if (isNaN(numero) || numero === 0) return '$0';
+  return `$${Math.round(numero).toLocaleString('es-AR')}`;
+}
+
+// ============================================================
+// GENERAR PDF - VERSIÓN MEJORADA
+// ============================================================
+
+/**
+ * Genera un PDF con los datos y cálculos
+ * @param {Object} datos - Datos del formulario
+ * @param {Object} calculos - Cálculos realizados
+ * @returns {Object} Archivo PDF generado
+ */
+function generarPDF(datos, calculos) {
+  console.log('\n📄 GENERANDO PDF...');
+  
+  let docTempId = null;
+  let docTemp = null;
+  let documento = null;
+  
+  try {
+    // 1. Obtener template
+    const templateFile = DriveApp.getFileById(CONFIG_TILCA.templateViviendaId);
+    if (!templateFile || templateFile.isTrashed()) {
+      throw new Error(`No se pudo encontrar el archivo template (ID: ${CONFIG_TILCA.templateViviendaId})`);
+    }
+    console.log(`  Template encontrado: ${templateFile.getName()}`);
+    
+    // 2. Preparar nombre del documento
+    const timestamp = Utilities.formatDate(new Date(), 'GMT-3', 'yyyyMMdd_HHmmss');
+    const nombreCliente = datos['Nombre Completo (como figura en el DNI)']
+      .replace(/[^a-zA-Z0-9\s]/g, '')
+      .replace(/\s+/g, '_')
+      .substring(0, 30);
+    const nombreDoc = `Reserva_${nombreCliente}_${timestamp}`;
+    
+    console.log(`  Creando documento: "${nombreDoc}"`);
+    
+    // 3. Crear copia del template
+    docTemp = templateFile.makeCopy(nombreDoc);
+    docTempId = docTemp.getId();
+    
+    // Pausa para asegurar que el archivo se copió correctamente
+    console.log(`  Esperando ${CONFIG_TILCA.tiemposEspera.trasCopiaDocumento}ms tras copiar documento...`);
+    Utilities.sleep(CONFIG_TILCA.tiemposEspera.trasCopiaDocumento);
+    
+    // 4. Abrir el documento para edición
+    try {
+      documento = DocumentApp.openById(docTempId);
+    } catch (e) {
+      console.error(`  Error abriendo documento (ID: ${docTempId}):`, e);
+      throw new Error(`No se pudo abrir el documento temporal: ${e.message || e.toString()}`);
+    }
+    
+    const cuerpo = documento.getBody();
+    
+    // 5. Preparar reemplazos con validación de datos
+    const obtenerDatoSeguro = (clave, valorPorDefecto = 'No especificado') => {
+      const valor = datos[clave];
+      return (valor && valor.toString().trim()) ? valor.toString().trim() : valorPorDefecto;
+    };
+    
+    const reemplazos = [
+      ['<<marca_temporal>>', obtenerDatoSeguro('Marca temporal', new Date().toLocaleDateString('es-AR'))],
+      ['<<inmueble_a_reservar>>', obtenerDatoSeguro('Calle y numero del Inmueble a Reservar')],
+      ['<<localidad>>', obtenerDatoSeguro('localidad')],
+      ['<<nombre_completo>>', obtenerDatoSeguro('Nombre Completo (como figura en el DNI)')],
+      ['<<fecha_nacimiento>>', obtenerDatoSeguro('Fecha de Nacimiento')],
+      ['<<numeroDni>>', obtenerDatoSeguro('Numero de DNI ')],
+      ['<<cuit_cuil>>', obtenerDatoSeguro('Numero de CUIT/CUIL')],
+      ['<<domicilio_actual>>', obtenerDatoSeguro('Domicilio Actual y Localidad')],
+      ['<<correo_electronico>>', obtenerDatoSeguro('Dirección de correo electrónico')],
+      ['<<numerodetelefono>>', obtenerDatoSeguro('Numero de teléfono')],
+      ['<<cuanto_dejarias_de_reserva>>', calculos.montoReservaFmt],
+      ['<<valor_alquiler>>', calculos.valorAlquilerFmt],
+      ['<<mes_deposito>>', calculos.mesDepositoFmt],
+      ['<<sellado>>', calculos.selladoFmt],
+      ['<<honorarios>>', calculos.honorariosFmt],
+      ['<<certificados>>', calculos.certificadosFmt],
+      ['<<subtotal>>', calculos.subtotalFmt],
+      ['<<total>>', calculos.totalFmt]
+    ];
+    
+    // 6. Realizar reemplazos
+    console.log('  Reemplazando placeholders...');
+    let exitosos = 0;
+    
+    for (const [placeholder, valor] of reemplazos) {
+      try {
+        const result = cuerpo.replaceText(placeholder, valor || "No especificado");
+        exitosos++;
+      } catch (error) {
+        console.warn(`  ⚠️ Error reemplazando ${placeholder}:`, error);
+      }
+    }
+    
+    console.log(`  Reemplazos exitosos: ${exitosos}/${reemplazos.length}`);
+    
+    // 7. Guardar documento
+    try {
+      documento.saveAndClose();
+      console.log(`  Documento guardado. Esperando ${CONFIG_TILCA.tiemposEspera.trasGuardarDocumento}ms...`);
+      Utilities.sleep(CONFIG_TILCA.tiemposEspera.trasGuardarDocumento);
+    } catch (e) {
+      console.error('  Error guardando documento:', e);
+      throw new Error(`Error al guardar documento: ${e.message || e.toString()}`);
+    }
+    
+    // 8. Convertir a PDF
+    try {
+      console.log('  Convirtiendo a PDF...');
+      const docFile = DriveApp.getFileById(docTempId);
+      const blob = docFile.getAs(MimeType.PDF);
+      
+      // Crear archivo PDF
+      let pdfFile;
+      
+      // Si hay una carpeta específica para PDFs, guardar ahí
+      if (CONFIG_TILCA.carpetaPdfsId) {
+        try {
+          const carpetaPdfs = DriveApp.getFolderById(CONFIG_TILCA.carpetaPdfsId);
+          pdfFile = carpetaPdfs.createFile(blob.setName(nombreDoc + '.pdf'));
+          console.log(`  PDF guardado en carpeta específica: ${carpetaPdfs.getName()}`);
+        } catch (e) {
+          console.warn('  ⚠️ No se pudo guardar en carpeta específica, usando raíz:', e);
+          pdfFile = DriveApp.createFile(blob.setName(nombreDoc + '.pdf'));
+        }
+      } else {
+        pdfFile = DriveApp.createFile(blob.setName(nombreDoc + '.pdf'));
+      }
+      
+      // 9. Eliminar documento temporal
+      try {
+        docFile.setTrashed(true);
+        console.log('  Documento temporal eliminado');
+      } catch (e) {
+        console.warn('  ⚠️ No se pudo eliminar documento temporal:', e);
+      }
+      
+      console.log(`  ✅ PDF generado: ${pdfFile.getName()}`);
+      return pdfFile;
+      
+    } catch (e) {
+      console.error('  Error convirtiendo a PDF:', e);
+      throw new Error(`Error al convertir a PDF: ${e.message || e.toString()}`);
+    }
+    
+  } catch (error) {
+    console.error('  ❌ Error en generarPDF():', error);
+    
+    // Limpieza en caso de error
+    if (docTempId) {
+      try {
+        if (documento) documento.saveAndClose();
+      } catch (e) {
+        console.warn('  No se pudo cerrar documento:', e);
+      }
+      
+      try {
+        DriveApp.getFileById(docTempId).setTrashed(true);
+        console.log('  Documento temporal eliminado tras error');
+      } catch (e) {
+        console.warn('  No se pudo eliminar documento temporal tras error:', e);
+      }
+    }
+    
+    throw new Error(`Error generando PDF: ${error.message || error.toString()}`);
+  }
+}
